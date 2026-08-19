@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 新员工通用训练平台 · 交互 Demo</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app"></div>
+  <div id="toast-root"></div>
+  <!-- =========================================================================
+       AI 能力接入接口（预留 · 可插拔适配层）
+       -------------------------------------------------------------------------
+       一、作用
+       平台中所有 AI 参与点统一通过本接口调用真实大模型（豆包 / DeepSeek /
+       OpenAI 兼容接口均可）。未配置或调用失败时，平台自动回退到内置规则引擎，
+       Demo 全程可离线运行，不影响任何现有功能。
+
+       二、已覆盖的 AI 参与模块（对应课题需求）
+       1) 通用业务学习 · 企业认知    -> aiGenerateQuiz()          智能出题：解析带教上传的
+                                                             培训文件，生成随堂测验题库
+       2) 通用业务学习 · 文书处理    -> aiEvaluateWriting()       六维评分 + 亮点 + 修改方向
+       3) 通用业务学习 · 汇报复盘    -> aiEvaluateReport()         内容/复盘/规划三维评分 + 点评
+       4) 沟通表达实战              -> aiDialogueTurn()            AI 多角色扮演、上下文记忆、
+                                                             情绪动态调整、合规校验
+       5) 沟通表达实战 · 实训报告    -> aiEvaluateCommunication()  四维语义评分 + 改进建议
+       6) 情况看板 · 长短板总结      -> aiSummary()                 AI 数据化总结优劣势与建议
+       7) 训练报告                  -> aiTrainingReport()           AI 能力解读与后续建议
+
+       三、配置方式
+       点击页面右下角「AI 设置」按钮，填写服务商 / Base URL / API Key / 模型并保存，
+       打开「启用 AI」开关后平台自动切换到真实大模型推理；失败自动回退本地逻辑。
+       配置仅保存在浏览器本地（localStorage），不离开本机。
+
+       四、协议说明
+       采用 OpenAI 兼容的 /chat/completions 接口（豆包方舟、DeepSeek、OpenAI 均支持），
+       返回内容统一做容错解析；结构化评分使用 JSON 输出模式，解析失败自动回退。
+       ========================================================================= -->
+  <script>
+  window.AITraining = (function () {
+    'use strict';
+    var LS_KEY = 'aitp-ai-config-v1';
+    var CONFIG = {
+      enabled: false,                 // 总开关：false 时平台完全使用本地规则引擎
+      provider: 'doubao',             // doubao | deepseek | openai | custom
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+      apiKey: '',                     // 密钥仅存本地
+      model: 'doubao-1-5-pro-32k',    // 豆包模型名或方舟接入点 ID
+      timeoutMs: 30000,
+      temperature: 0.7
+    };
+    var PROVIDERS = {
+      doubao:   { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',  model: 'doubao-1-5-pro-32k',  label: '豆包（火山方舟）' },
+      deepseek: { baseUrl: 'https://api.deepseek.com',                  model: 'deepseek-chat',       label: 'DeepSeek' },
+      openai:   { baseUrl: 'https://api.openai.com/v1',                 model: 'gpt-4o-mini',         label: 'OpenAI' },
+      custom:   { baseUrl: '',                                          model: '',                    label: '自定义（OpenAI 兼容）' }
+    };
+
+    function loadConfig() {
+      try {
+        var saved = JSON.parse(localStorage.getItem(LS_KEY) || '{}');
+        for (var k in saved) {
+          if (Object.prototype.hasOwnProperty.call(saved, k) && CONFIG[k] !== undefined) CONFIG[k] = saved[k];
+        }
+      } catch (e) { /* 配置损坏时忽略，使用默认值 */ }
+    }
+    function saveConfig(patch) {
+      for (var k in patch) {
+        if (Object.prototype.hasOwnProperty.call(patch, k)) CONFIG[k] = patch[k];
+      }
+      try { localStorage.setItem(LS_KEY, JSON.stringify(CONFIG)); } catch (e) {}
+      return getConfig();
+    }
+    function getConfig() { return JSON.parse(JSON.stringify(CONFIG)); }
+    function isReady() { return !!(CONFIG.enabled && CONFIG.apiKey && CONFIG.baseUrl && CONFIG.model); }
+
+    /* 基础请求：OpenAI 兼容 chat/completions */
+    async function chat(messages, opts) {
+      opts = opts || {};
+      if (!isReady()) throw new Error('AI 未启用或配置不完整');
+      var url = String(CONFIG.baseUrl || '').replace(/\/+$/, '');
+      if (!/\/chat\/completions$/.test(url)) url += '/chat/completions';
+      var body = {
+        model: CONFIG.model,
+        messages: messages,
+        temperature: opts.temperature != null ? opts.temperature : CONFIG.temperature
+      };
+      if (opts.maxTokens) body.max_tokens = opts.maxTokens;
+      if (opts.json) body.response_format = { type: 'json_object' };
+      var ctrl = new AbortController();
+      var timer = setTimeout(function () { ctrl.abort(); }, CONFIG.timeoutMs || 30000);
+      try {
+        var resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + CONFIG.apiKey },
+          body: JSON.stringify(body),
+          signal: ctrl.signal
+        });
+        if (!resp.ok) {
+          var errText = '';
+          try { errText = (await resp.text()).slice(0, 300); } catch (e) {}
+          throw new Error('HTTP ' + resp.status + ' ' + errText);
+        }
+        var data = await resp.json();
+        var text = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
+        return String(text).trim();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    /* 容错解析 JSON（支持 ```json 围栏与前后杂讯） */
+    function parseJson(text) {
+      var t = String(text || '').trim();
+      var m = t.match(/```(?:json)?\s*([\s\S]*?)```/);
+      if (m) t = m[1].trim();
+      var start = t.indexOf('{');
+      var end = t.lastIndexOf('}');
+      if (start > -1 && end > start) t = t.slice(start, end + 1);
+      try { return JSON.parse(t); } catch (e) { return null; }
+    }
+
+    function clampNum(v, lo, hi) {
+      var n = Number(v);
+      if (!isFinite(n)) return 0;
+      return Math.max(lo, Math.min(hi, Math.round(n)));
+    }
+    function toList(v) { return Array.isArray(v) ? v : (typeof v === 'string' && v.trim() ? [v] : []); }
+
+    /* ---------- 1) 沟通表达实战：AI 多角色扮演下一轮回复 ---------- */
+    async function aiDialogueTurn(payload) {
+      var s = payload.scenario || {};
+      var hist = Array.isArray(payload.history) ? payload.history : [];
+      var sys =
+        '你正在为地产公司新员工训练平台扮演「' + (s.role || '客户') + '」，' +
+        '当前对话难度：' + (payload.difficulty || 'base') + '。' +
+        '角色设定：' + (s.title || '') + '。' + (s.desc || '') +
+        '当前情绪状态：' + (s.mood || '平和') + '。' +
+        '你的固定诉求/立场：请结合上述场景持续提出合理追问与异议；若实习生沟通逻辑清晰、' +
+        '安抚到位且表达合规，你可逐步降低对抗情绪并自然收尾。' +
+        '合规红线（实习生不得出现，你也不得诱导承诺）：' + (s.redLines || []).join('、') + '。' +
+        '输出要求：只回复角色的对话内容本身，1-3 句话，口语化、符合人物设定，不解释、不点评、' +
+        '不输出角色外任何内容；若对话已可自然结束，可用一句收尾性话语表达满意或认可。';
+      var msgs = [{ role: 'system', content: sys }];
+      hist.slice(-12).forEach(function (t) {
+        if (!t || !t.text) return;
+        if (t.role === 'ai') msgs.push({ role: 'assistant', content: t.text });
+        else if (t.role === 'me') msgs.push({ role: 'user', content: t.text });
+      });
+      return await chat(msgs, { temperature: 0.85, maxTokens: 200 });
+    }
+
+    /* ---------- 2) 沟通表达实战：四维语义评分 + 问题归类 + 改进建议 ---------- */
+    async function aiEvaluateCommunication(payload) {
+      var sys =
+        '你是地产公司新员工沟通实训的评分专家。请根据对话记录，对实习生进行四维评分（满分 100）：' +
+        'objection=异议/负面场景应对（权重40%），mining=需求挖掘与信息提取（25%），' +
+        'compliance=合规表达把控（25%，每触碰一次禁止承诺红线应显著扣分），logic=沟通逻辑流畅度（10%）。' +
+        '同时输出 problems（问题归类，字符串数组）与 suggestions（改进建议，对象数组，每项含 dim/issue/demo 示范话术）。' +
+        '只输出 JSON：{"dims":{"objection":0,"mining":0,"compliance":0,"logic":0},"total":0,"problems":[],"suggestions":[]}';
+      var trace = (payload.trace || []).map(function (t) {
+        return (t.role === 'ai' ? 'AI' : '实习生') + '：' + (t.text || '');
+      }).join('\n');
+      var text = await chat([
+        { role: 'system', content: sys },
+        { role: 'user', content: '场景：' + (payload.scenarioTitle || '') + '\n违规词命中：' + (payload.violations || []).join('、') + '\n对话记录：\n' + trace }
+      ], { json: true, temperature: 0.3, maxTokens: 900 });
+      var r = parseJson(text) || {};
+      return {
+        dims: {
+          objection: clampNum(r.dims && r.dims.objection, 0, 100),
+          mining: clampNum(r.dims && r.dims.mining, 0, 100),
+          compliance: clampNum(r.dims && r.dims.compliance, 0, 100),
+          logic: clampNum(r.dims && r.dims.logic, 0, 100)
+        },
+        total: clampNum(r.total, 0, 100),
+        problems: toList(r.problems),
+        suggestions: Array.isArray(r.suggestions) ? r.suggestions.slice(0, 5) : []
+      };
+    }
+
+    /* ---------- 3) 通用业务学习 · 文书处理：六维评分 + 亮点 + 修改方向 ---------- */
+    async function aiEvaluateWriting(payload) {
+      var ruleName = payload.rule === 'doc' ? '公文自主创作' : '音频纪要整理';
+      var sys =
+        '你是企业通用文书规范评分专家。请对实习生的「' + ruleName + '」输出进行六维评分（满分 100）：' +
+        '格式规范性、内容完整性、逻辑清晰度、信息提炼准确度、语言正式得体度、待办事项明确度。' +
+        '并输出 highlights（亮点，字符串数组）与 fix（修改方向，字符串数组，每项对应一个扣分点给出可操作建议）。' +
+        '严格依据提交内容本身评分，内容越具体充分得分越高，空洞套话、无意义字符应低分。' +
+        '只输出 JSON：{"total":0,"dims":[["格式规范性",0],["内容完整性",0],["逻辑清晰度",0],["信息提炼准确度",0],["语言正式得体度",0],["待办事项明确度",0]],"highlights":[],"fix":[]}';
+      var text = await chat([
+        { role: 'system', content: sys },
+        { role: 'user', content: '训练主题：' + (payload.theme || '') + '\n提交内容：\n' + (payload.content || '') }
+      ], { json: true, temperature: 0.3, maxTokens: 900 });
+      var r = parseJson(text) || {};
+      return {
+        total: clampNum(r.total, 0, 100),
+        dims: Array.isArray(r.dims) ? r.dims.slice(0, 6) : [],
+        highlights: toList(r.highlights),
+        fix: toList(r.fix)
+      };
+    }
+
+    /* ---------- 4) 通用业务学习 · 汇报复盘：三维评分 + 差异化点评 ---------- */
+    async function aiEvaluateReport(payload) {
+      var sys =
+        '你是企业职场汇报与复盘专家。请对实习生的阶段性工作汇报进行三维评分（满分 100）：' +
+        '内容完整性（KPI 数据与成果）、复盘逻辑性（问题归因与案例）、规划合理性（目标可衡量可落地）。' +
+        '输出 highlights（亮点数组）与 fix（修改方向数组，每项针对一个扣分点给出定制建议）。' +
+        '只输出 JSON：{"total":0,"dims":[["内容完整性",0],["复盘逻辑性",0],["规划合理性",0]],"highlights":[],"fix":[]}';
+      var text = await chat([
+        { role: 'system', content: sys },
+        { role: 'user', content: 'KPI/完成情况：\n' + (payload.kpi || '') + '\n\n问题复盘：\n' + (payload.review || '') + '\n\n改进规划：\n' + (payload.plan || '') }
+      ], { json: true, temperature: 0.3, maxTokens: 900 });
+      var r = parseJson(text) || {};
+      return {
+        total: clampNum(r.total, 0, 100),
+        dims: Array.isArray(r.dims) ? r.dims.slice(0, 3) : [],
+        highlights: toList(r.highlights),
+        fix: toList(r.fix)
+      };
+    }
+
+    /* ---------- 5) 情况看板 · 长短板总结 ---------- */
+    async function aiSummary(payload) {
+      var sys =
+        '你是企业带教数据分析助手。请根据实习生的训练数据，输出三块内容：' +
+        'strengths（优势亮点，3 条以内，如「纪要信息提炼准确」）、' +
+        'weaknesses（短板待提升，2-4 条，如「合规红线细节易混淆」）、' +
+        'advice（综合评估建议，一段 100-160 字的通栏提示，包含带教综合评价、数据分析结论与本周训练建议，可用换行分段）。' +
+        '只输出 JSON：{"strengths":[],"weaknesses":[],"advice":""}';
+      var text = await chat([
+        { role: 'system', content: sys },
+        { role: 'user', content: JSON.stringify(payload) }
+      ], { json: true, temperature: 0.5, maxTokens: 800 });
+      var r = parseJson(text) || {};
+      return { strengths: toList(r.strengths), weaknesses: toList(r.weaknesses), advice: String(r.advice || '') };
+    }
+
+    /* ---------- 6) 训练报告 · AI 能力解读 ---------- */
+    async function aiTrainingReport(payload) {
+      var sys =
+        '你是企业实习生能力成长分析师。请基于三大模块真实得分输出 summary（一段 80-140 字的能力解读，' +
+        '指出相对优势与明显短板，可用换行分段）与 suggestions（后续训练建议，3 条以内字符串数组）。' +
+        '只输出 JSON：{"summary":"","suggestions":[]}';
+      var text = await chat([
+        { role: 'system', content: sys },
+        { role: 'user', content: JSON.stringify(payload) }
+      ], { json: true, temperature: 0.5, maxTokens: 700 });
+      var r = parseJson(text) || {};
+      return { summary: String(r.summary || ''), suggestions: toList(r.suggestions) };
+    }
+
+    /* ---------- 7) 通用业务学习 · 企业认知：智能出题 ---------- */
+    async function aiGenerateQuiz(payload) {
+      var files = Array.isArray(payload.materials) ? payload.materials : [];
+      var sys =
+        '你是企业培训题库生成专家。请严格基于带教上传的内部通用培训文件（企业基础认知、通用流程、' +
+        '合规制度、职场红线等通用内容）生成 ' + (payload.count || 4) + ' 道选择题，' +
+        '每道题 4 个选项（仅一个正确），覆盖核心知识点、重点规范与合规红线，避免重复与外部无关内容。' +
+        '只输出 JSON：{"questions":[{"q":"题干","options":["A","B","C","D"],"answer":0}]}，answer 为正确选项下标（0-3）。';
+      var text = await chat([
+        { role: 'system', content: sys },
+        { role: 'user', content: '培训文件清单：' + (files.length ? files.join('、') : '（默认企业通用培训素材）') }
+      ], { json: true, temperature: 0.4, maxTokens: 1200 });
+      var r = parseJson(text) || {};
+      return { questions: Array.isArray(r.questions) ? r.questions.slice(0, payload.count || 4) : [] };
+    }
+
+    /* ---------- 测试连接 ---------- */
+    async function testConnection() {
+      var reply = await chat([{ role: 'user', content: '请仅回复四个字：连接成功' }], { maxTokens: 20, temperature: 0 });
+      return reply;
+    }
+
+    /* ---------- 设置面板 UI（右下角悬浮按钮 + 弹窗） ---------- */
+    function injectUI() {
+      if (document.getElementById('ai-gear')) return;
+      var btn = document.createElement('button');
+      btn.id = 'ai-gear';
+      btn.type = 'button';
+      btn.title = 'AI 设置';
+      btn.textContent = 'AI';
+      btn.style.cssText = 'position:fixed;right:26px;bottom:26px;z-index:999;width:46px;height:46px;border-radius:50%;border:1px solid rgba(30,107,255,.28);background:#FFFFFF;color:#1E6BFF;font-size:13px;font-weight:700;cursor:pointer;box-shadow:0 8px 20px rgba(14,34,71,.14);display:flex;align-items:center;justify-content:center;font-family:inherit;';
+      btn.addEventListener('mouseenter', function () { btn.style.transform = 'translateY(-2px)'; });
+      btn.addEventListener('mouseleave', function () { btn.style.transform = 'none'; });
+      btn.addEventListener('click', openModal);
+      document.body.appendChild(btn);
+
+      var mask = document.createElement('div');
+      mask.id = 'ai-modal';
+      mask.style.cssText = 'position:fixed;inset:0;background:rgba(14,34,71,.45);z-index:1000;display:none;align-items:center;justify-content:center;';
+      mask.innerHTML =
+        '<div style="width:460px;max-width:calc(100vw - 40px);background:#FFFFFF;border-radius:16px;padding:22px 24px;box-shadow:0 20px 50px rgba(14,34,71,.25);max-height:88vh;overflow:auto">' +
+        '  <div style="display:flex;align-items:center;justify-content:space-between">' +
+        '    <div><div style="font-size:17px;font-weight:800;color:#0E2247">AI 能力接入设置</div>' +
+        '    <div style="font-size:12px;color:rgba(14,34,71,.55);margin-top:2px">配置真实大模型，未启用时自动使用本地规则引擎</div></div>' +
+        '    <button id="ai-modal-close" type="button" style="border:none;background:none;font-size:20px;color:rgba(14,34,71,.55);cursor:pointer;line-height:1">×</button>' +
+        '  </div>' +
+        '  <div style="margin-top:16px">' +
+        '    <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#0E2247;font-weight:600;cursor:pointer">' +
+        '      <input id="ai-enabled" type="checkbox" style="width:16px;height:16px"> 启用 AI（关闭时全部功能使用本地逻辑）</label>' +
+        '  </div>' +
+        '  <div style="margin-top:12px"><label style="display:block;font-size:12px;color:rgba(14,34,71,.55);margin-bottom:5px">服务商</label>' +
+        '    <select id="ai-provider" style="width:100%;padding:9px 12px;border:1px solid rgba(14,34,71,.08);border-radius:9px;font-size:13px;color:#0E2247;background:#fff">' +
+        '      <option value="doubao">豆包（火山方舟）</option><option value="deepseek">DeepSeek</option>' +
+        '      <option value="openai">OpenAI</option><option value="custom">自定义（OpenAI 兼容）</option></select></div>' +
+        '  <div style="margin-top:12px"><label style="display:block;font-size:12px;color:rgba(14,34,71,.55);margin-bottom:5px">Base URL</label>' +
+        '    <input id="ai-baseurl" type="text" spellcheck="false" style="width:100%;padding:9px 12px;border:1px solid rgba(14,34,71,.08);border-radius:9px;font-size:13px;color:#0E2247;box-sizing:border-box"></div>' +
+        '  <div style="margin-top:12px"><label style="display:block;font-size:12px;color:rgba(14,34,71,.55);margin-bottom:5px">API Key（仅保存在本机浏览器）</label>' +
+        '    <input id="ai-apikey" type="password" spellcheck="false" style="width:100%;padding:9px 12px;border:1px solid rgba(14,34,71,.08);border-radius:9px;font-size:13px;color:#0E2247;box-sizing:border-box"></div>' +
+        '  <div style="margin-top:12px;display:flex;gap:10px">' +
+        '    <div style="flex:1"><label style="display:block;font-size:12px;color:rgba(14,34,71,.55);margin-bottom:5px">模型</label>' +
+        '      <input id="ai-model" type="text" spellcheck="false" style="width:100%;padding:9px 12px;border:1px solid rgba(14,34,71,.08);border-radius:9px;font-size:13px;color:#0E2247;box-sizing:border-box"></div>' +
+        '    <div style="width:120px"><label style="display:block;font-size:12px;color:rgba(14,34,71,.55);margin-bottom:5px">超时（毫秒）</label>' +
+        '      <input id="ai-timeout" type="number" min="5000" step="1000" style="width:100%;padding:9px 12px;border:1px solid rgba(14,34,71,.08);border-radius:9px;font-size:13px;color:#0E2247;box-sizing:border-box"></div>' +
+        '  </div>' +
+        '  <div id="ai-status" style="font-size:12px;min-height:18px;margin-top:8px;color:rgba(14,34,71,.55)"></div>' +
+        '  <div style="display:flex;gap:10px;margin-top:12px">' +
+        '    <button id="ai-test" type="button" style="flex:1;padding:10px;border:1px solid rgba(14,34,71,.1);border-radius:10px;background:#F3F7FC;color:#0E2247;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit">测试连接</button>' +
+        '    <button id="ai-save" type="button" style="flex:1;padding:10px;border:none;border-radius:10px;background:#1E6BFF;color:#fff;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit">保存配置</button>' +
+        '  </div>' +
+        '</div>';
+      document.body.appendChild(mask);
+
+      var enabled = mask.querySelector('#ai-enabled');
+      var provider = mask.querySelector('#ai-provider');
+      var baseUrl = mask.querySelector('#ai-baseurl');
+      var apiKey = mask.querySelector('#ai-apikey');
+      var model = mask.querySelector('#ai-model');
+      var timeout = mask.querySelector('#ai-timeout');
+      var status = mask.querySelector('#ai-status');
+
+      function fill() {
+        enabled.checked = !!CONFIG.enabled;
+        provider.value = CONFIG.provider || 'custom';
+        baseUrl.value = CONFIG.baseUrl || '';
+        apiKey.value = CONFIG.apiKey || '';
+        model.value = CONFIG.model || '';
+        timeout.value = CONFIG.timeoutMs || 30000;
+        status.textContent = isReady() ? '已启用 · 当前由真实 AI 推理' : '未启用 · 当前使用本地规则引擎';
+      }
+      function openModal() {
+        fill();
+        mask.style.display = 'flex';
+      }
+      function closeModal() { mask.style.display = 'none'; }
+
+      provider.addEventListener('change', function () {
+        var p = PROVIDERS[provider.value];
+        if (p && provider.value !== 'custom') {
+          baseUrl.value = p.baseUrl;
+          model.value = p.model;
+        }
+      });
+      document.getElementById('ai-modal-close').addEventListener('click', closeModal);
+      mask.addEventListener('click', function (e) { if (e.target === mask) closeModal(); });
+      document.getElementById('ai-save').addEventListener('click', function () {
+        saveConfig({
+          enabled: enabled.checked,
+          provider: provider.value,
+          baseUrl: baseUrl.value.trim(),
+          apiKey: apiKey.value.trim(),
+          model: model.value.trim(),
+          timeoutMs: Math.max(5000, Number(timeout.value) || 30000)
+        });
+        status.textContent = isReady() ? '已保存并启用 · 当前由真实 AI 推理' : '已保存 · 当前使用本地规则引擎';
+        status.style.color = isReady() ? '#1E9E5A' : 'rgba(14,34,71,.55)';
+      });
+      document.getElementById('ai-test').addEventListener('click', function () {
+        saveConfig({
+          enabled: enabled.checked,
+          provider: provider.value,
+          baseUrl: baseUrl.value.trim(),
+          apiKey: apiKey.value.trim(),
+          model: model.value.trim(),
+          timeoutMs: Math.max(5000, Number(timeout.value) || 30000)
+        });
+        status.textContent = '正在测试连接…';
+        status.style.color = 'rgba(14,34,71,.55)';
+        testConnection().then(function (reply) {
+          status.textContent = '连接成功：' + reply.slice(0, 60);
+          status.style.color = '#1E9E5A';
+        }).catch(function (err) {
+          status.textContent = '连接失败：' + (err && err.message ? err.message.slice(0, 80) : '未知错误');
+          status.style.color = '#D64545';
+        });
+      });
+    }
+
+    loadConfig();
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectUI);
+    else injectUI();
+
+    return {
+      getConfig: getConfig,
+      saveConfig: saveConfig,
+      isReady: isReady,
+      chat: chat,
+      testConnection: testConnection,
+      aiDialogueTurn: aiDialogueTurn,
+      aiEvaluateCommunication: aiEvaluateCommunication,
+      aiEvaluateWriting: aiEvaluateWriting,
+      aiEvaluateReport: aiEvaluateReport,
+      aiSummary: aiSummary,
+      aiTrainingReport: aiTrainingReport,
+      aiGenerateQuiz: aiGenerateQuiz
+    };
+  })();
+  </script>
+  <script src="app.js"></script>
+</body>
+</html>
